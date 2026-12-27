@@ -3,6 +3,7 @@ import { Chart } from 'react-chartjs-2';
 import type { ChartData, ChartOptions } from 'chart.js';
 import type { DailyRecord, MonthlySummary, WorkoutRecord } from '../types/whoop';
 import { computeMonthlySummaries, formatHoursToHm } from '../lib/analytics';
+import { ExecutiveSummaryCard, MetricsGlossaryCard } from './SummaryAndGuide';
 
 interface HistoryTabProps {
   daily: DailyRecord[];
@@ -676,6 +677,13 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ daily, workouts }) => {
         </div>
       </section>
 
+      {/* Section 1.5: 阶段身体数据综合总结 */}
+      <ExecutiveSummaryCard
+        daily={daily}
+        workouts={workouts}
+        visibleMonths={visibleMonths}
+      />
+
       {/* Section 2: 月度趋势 */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -787,6 +795,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ daily, workouts }) => {
           </div>
         </div>
       </section>
+
+      {/* Section 3: WHOOP 核心指标含义速查手册 */}
+      <MetricsGlossaryCard />
     </div>
   );
 };
