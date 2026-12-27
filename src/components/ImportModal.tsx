@@ -33,6 +33,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     configured: boolean;
     redirectUri: string;
   } | null>(null);
+  const [clientId, setClientId] = useState(() => sessionStorage.getItem('whoop_client_id') || '');
+  const [clientSecret, setClientSecret] = useState(
+    () => sessionStorage.getItem('whoop_client_secret') || ''
+  );
+  const [copiedUri, setCopiedUri] = useState(false);
   const [manualToken, setManualToken] = useState('');
   const [syncingApi, setSyncingApi] = useState(false);
 
@@ -90,8 +95,23 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   const handleStartWhoopOAuth = async () => {
     setErrorMsg(null);
+    setStatusMsg(null);
+    const cid = clientId.trim();
+    const csec = clientSecret.trim();
+
+    if (!apiStatus?.configured && (!cid || !csec)) {
+      setErrorMsg(
+        '请先在下方填入你在 WHOOP Developer Dashboard 创建应用后获得的 Client ID 和 Client Secret。'
+      );
+      return;
+    }
+
+    if (cid) sessionStorage.setItem('whoop_client_id', cid);
+    if (csec) sessionStorage.setItem('whoop_client_secret', csec);
+
     try {
-      const res = await fetch('/api/whoop/auth-url');
+      const q = cid ? `?clientId=${encodeURIComponent(cid)}` : '';
+      const res = await fetch(`/api/whoop/auth-url${q}`);
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || '无法发起 WHOOP 授权');
@@ -269,67 +289,91 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
           {tab === 'api' && (
             <div className="space-y-5 text-xs">
-              <div className="rounded-xl border border-white/10 bg-black/25 p-4">
+              <div className="rounded-xl border border-white/10 bg-black/25 p-4 space-y-3.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-100">WHOOP Developer OAuth2 接口状态</span>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 font-medium ${
-                      apiStatus?.configured
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-300'
-                    }`}
-                  >
-                    {apiStatus?.configured ? '已配置密钥 · 可一键授权' : '预留就绪 · 待配置 Client ID'}
+                  <span className="font-semibold text-slate-100">WHOOP Developer OAuth2 一键授权</span>
+                  <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-medium text-emerald-300">
+                    支持 API v2
                   </span>
                 </div>
 
+                <div className="rounded-lg bg-black/40 p-3 leading-relaxed text-slate-400">
+                  <div className="font-semibold text-slate-200 mb-1">2 分钟配置步骤：</div>
+                  1. 打开{' '}
+                  <a
+                    href="https://developer-dashboard.whoop.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-emerald-400 underline"
+                  >
+                    WHOOP Developer Dashboard
+                  </a>{' '}
+                  并用你的 WHOOP 账号登录，点击 <span className="text-slate-200">Create App</span>。<br />
+                  2. 将下方的 <span className="text-slate-200">Redirect URI</span> 复制粘贴到 WHOOP 应用设置里并勾选全部只读 Scopes。<br />
+                  3. 把生成的 <span className="text-slate-200">Client ID</span> 和 <span className="text-slate-200">Client Secret</span> 填入下方，点击授权即可自动拉取数据。
+                </div>
+
                 {apiStatus?.redirectUri && (
-                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-black/40 px-3 py-2 font-mono-num text-[11px] text-slate-300">
-                    <span className="truncate">Callback URL: {apiStatus.redirectUri}</span>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/50 px-3 py-2 font-mono-num text-[11px] text-slate-200">
+                    <span className="truncate">Redirect URI: {apiStatus.redirectUri}</span>
                     <button
                       type="button"
-                      onClick={() => navigator.clipboard?.writeText(apiStatus.redirectUri)}
-                      className="shrink-0 text-emerald-400 hover:text-emerald-300"
-                      title="复制回调地址"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(apiStatus.redirectUri);
+                        setCopiedUri(true);
+                        setTimeout(() => setCopiedUri(false), 2000);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-emerald-300 hover:bg-emerald-500/25"
                     >
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-3 w-3" /> {copiedUri ? '已复制' : '复制'}
                     </button>
                   </div>
                 )}
 
-                <div className="mt-4 flex flex-wrap gap-2">
+                {!apiStatus?.configured && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-slate-300">WHOOP Client ID</label>
+                      <input
+                        type="text"
+                        value={clientId}
+                        onChange={(e) => setClientId(e.target.value)}
+                        placeholder="粘贴你的 Client ID"
+                        className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-slate-100 outline-none focus:border-emerald-400/50"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-slate-300">WHOOP Client Secret</label>
+                      <input
+                        type="password"
+                        value={clientSecret}
+                        onChange={(e) => setClientSecret(e.target.value)}
+                        placeholder="粘贴你的 Client Secret"
+                        className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-slate-100 outline-none focus:border-emerald-400/50"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3 pt-1">
                   <button
                     type="button"
                     onClick={handleStartWhoopOAuth}
-                    disabled={!apiStatus?.configured}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 font-semibold text-slate-950 transition hover:bg-emerald-300"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" /> 连接 WHOOP 账号自动同步
+                    <ExternalLink className="h-3.5 w-3.5" /> 连接 WHOOP 账号并同步
                   </button>
+                  <span className="text-[11px] text-slate-500">
+                    凭证仅暂存在当前浏览器标签页用于换取授权，不写入公开存储
+                  </span>
                 </div>
-
-                {!apiStatus?.configured && (
-                  <p className="mt-3 leading-relaxed text-slate-400">
-                    如需开启一键 OAuth 自动同步：前往{' '}
-                    <a
-                      href="https://developer-dashboard.whoop.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-emerald-400 underline"
-                    >
-                      WHOOP Developer Portal
-                    </a>{' '}
-                    创建应用并填入上方 Callback URL，再将 <code className="text-slate-200">WHOOP_CLIENT_ID</code> 与{' '}
-                    <code className="text-slate-200">WHOOP_CLIENT_SECRET</code> 配置到服务环境变量即可生效。
-                  </p>
-                )}
               </div>
 
               {/* Direct Bearer Token Sync */}
               <div className="rounded-xl border border-white/10 bg-black/25 p-4">
-                <div className="font-semibold text-slate-100">开发者快捷同步（使用 Access Token）</div>
+                <div className="font-semibold text-slate-100">开发者快捷同步（已有 Access Token）</div>
                 <p className="mt-1 text-slate-400">
-                  如果你已有 WHOOP API OAuth Access Token，可直接粘贴并拉取最近 300 条周期与睡眠记录：
+                  如果你已通过 Postman / 脚本获取了 WHOOP Bearer Access Token，可直接粘贴拉取最近数据：
                 </p>
                 <div className="mt-3 flex gap-2">
                   <input

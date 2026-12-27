@@ -86,40 +86,92 @@ export function App() {
     return () => unsub();
   }, []);
 
-  // Handle WHOOP OAuth callback hash token (#whoop_token=...)
+  // Handle WHOOP OAuth callback (?whoop_error=... or #whoop_token=... or #whoop_code=...)
   useEffect(() => {
-    const hash = window.location.hash;
-    if (!hash.includes('whoop_token=')) return;
-    const params = new URLSearchParams(hash.slice(1));
-    const token = params.get('whoop_token');
-    window.history.replaceState(null, '', window.location.pathname);
-    if (!token) return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const whoopErr = searchParams.get('whoop_error');
+    if (whoopErr) {
+      setAuthBanner({ message: `WHOOP 授权失败：${whoopErr}` });
+      window.history.replaceState(null, '', window.location.pathname);
+      return;
+    }
 
-    fetch('/api/whoop/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accessToken: token }),
-    })
-      .then((r) => r.json())
-      .then(async (data) => {
-        if (data.error) return;
-        const normalized = normalizeWhoopApiResponse(data);
-        if (normalized.daily.length > 0) {
-          const next: WhoopDataset = {
-            ...dataset,
-            dataSource: 'whoop_api',
-            updatedAt: new Date().toISOString(),
-            daily: normalized.daily,
-            workouts: normalized.workouts,
-          };
-          setDataset(next);
-          if (auth.currentUser) {
-            await saveUserLabProfile(auth.currentUser.uid, next);
-            setCloudSynced(true);
-          }
+    const hash = window.location.hash;
+    if (!hash.includes('whoop_token=') && !hash.includes('whoop_code=')) return;
+    const params = new URLSearchParams(hash.slice(1));
+    const directToken = params.get('whoop_token');
+    const code = params.get('whoop_code');
+    window.history.replaceState(null, '', window.location.pathname);
+
+    const runSyncWithToken = async (accessToken: string) => {
+      setAuthBanner({ message: '正在从 WHOOP API 同步你的最新身体数据...' });
+      const r = await fetch('/api/whoop/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accessToken }),
+      });
+      const data = await r.json();
+      if (!r.ok || data.error) {
+        setAuthBanner({ message: `WHOOP 数据拉取失败：${data.error || r.status}` });
+        return;
+      }
+      const normalized = normalizeWhoopApiResponse(data);
+      if (normalized.daily.length === 0) {
+        setAuthBanner({ message: 'WHOOP API 返回数据为空，请确认账号有已评分的周期记录。' });
+        return;
+      }
+      setDataset((prev) => {
+        const next: WhoopDataset = {
+          ...prev,
+          dataSource: 'whoop_api',
+          updatedAt: new Date().toISOString(),
+          daily: normalized.daily,
+          workouts: normalized.workouts,
+        };
+        if (auth.currentUser) {
+          saveUserLabProfile(auth.currentUser.uid, next)
+            .then(() => setCloudSynced(true))
+            .catch(console.error);
         }
-      })
-      .catch(console.error);
+        return next;
+      });
+      setAuthBanner({
+        message: `✅ 已通过 WHOOP API 成功同步 ${normalized.daily.length} 天周期数据与 ${normalized.workouts.length} 条训练记录！`,
+      });
+    };
+
+    (async () => {
+      try {
+        if (directToken) {
+          await runSyncWithToken(directToken);
+        } else if (code) {
+          const clientId = sessionStorage.getItem('whoop_client_id') || '';
+          const clientSecret = sessionStorage.getItem('whoop_client_secret') || '';
+          if (!clientId || !clientSecret) {
+            setAuthBanner({
+              message: '未找到本次会话的 WHOOP Client ID / Secret，请重新打开「导入 WHOOP 数据 / API」填写后重试。',
+            });
+            return;
+          }
+          setAuthBanner({ message: '正在换取 WHOOP 授权 Token...' });
+          const exRes = await fetch('/api/whoop/exchange', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, clientId, clientSecret }),
+          });
+          const exData = await exRes.json();
+          if (!exRes.ok || !exData.access_token) {
+            setAuthBanner({ message: exData.error || 'WHOOP Token 换取失败' });
+            return;
+          }
+          await runSyncWithToken(exData.access_token);
+        }
+      } catch (err) {
+        setAuthBanner({
+          message: `WHOOP 同步异常：${err instanceof Error ? err.message : '未知错误'}`,
+        });
+      }
+    })();
   }, []);
 
   const ensureSignedIn = async (): Promise<User | null> => {
