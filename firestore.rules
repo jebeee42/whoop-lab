@@ -1,0 +1,143 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection labProfiles (ID: {profileId} == owner Firebase Auth UID)
+//    - ownerId: string (required, immutable, == auth.uid, size 1..128)
+//    - labName: string (required, size 1..80)
+//    - labEmoji: string (required, size 1..12)
+//    - timezone: string (required, size 1..40)
+//    - dataSource: string (required, in ['demo', 'csv', 'whoop_api'])
+//    - dateRange: string (required, size 0..64)
+//    - totalDays: int (required, 0..5000)
+//    - dailyRecordsJson: string (required, size 0..650000)
+//    - workoutsJson: string (required, size 0..200000)
+//    - journalJson: string (required, size 0..100000)
+//    - updatedAt: string (required, size 1..40)
+// 2. Collection pkSnapshots (ID: auto-generated {snapshotId})
+//    - ownerId: string (required, immutable, == auth.uid, size 1..128)
+//    - displayName: string (required, size 1..60)
+//    - emoji: string (required, size 1..12)
+//    - periodLabel: string (required, size 1..64)
+//    - isPublic: bool (required)
+//    - avgHrv: number (required, 0..300)
+//    - avgRhr: number (required, 25..180)
+//    - avgRecovery: number (required, 0..100)
+//    - avgSleepHours: number (required, 0..24)
+//    - avgDeepHours: number (required, 0..16)
+//    - avgRemHours: number (required, 0..16)
+//    - avgStrain: number (required, 0..21)
+//    - workoutsPerMonth: number (required, 0..200)
+//    - greenPct: number (required, 0..100)
+//    - createdAt: string (required, immutable, size 1..40)
+//
+// Access Matrix:
+// - labProfiles/{profileId}:
+//   - get, delete: owner (auth.uid == profileId)
+//   - list: owner (auth.uid == resource.data.ownerId)
+//   - create: owner (auth.uid == profileId && request.resource.data.ownerId == auth.uid) + schema validation
+//   - update: owner (auth.uid == profileId && resource.data.ownerId == auth.uid) + immutable ownerId + schema validation
+// - pkSnapshots/{snapshotId}:
+//   - get, list: public if resource.data.isPublic == true, OR owner (auth.uid == resource.data.ownerId)
+//   - create: authenticated user with request.resource.data.ownerId == auth.uid + schema validation
+//   - update: owner (auth.uid == resource.data.ownerId) + immutable ownerId/createdAt + schema validation
+//   - delete: owner (auth.uid == resource.data.ownerId)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidLabProfile(data) {
+      return data.keys().hasAll([
+        'ownerId', 'labName', 'labEmoji', 'timezone', 'dataSource',
+        'dateRange', 'totalDays', 'dailyRecordsJson', 'workoutsJson',
+        'journalJson', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'labName', 'labEmoji', 'timezone', 'dataSource',
+        'dateRange', 'totalDays', 'dailyRecordsJson', 'workoutsJson',
+        'journalJson', 'updatedAt'
+      ])
+      && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+      && data.labName is string && data.labName.size() > 0 && data.labName.size() <= 80
+      && data.labEmoji is string && data.labEmoji.size() > 0 && data.labEmoji.size() <= 12
+      && data.timezone is string && data.timezone.size() > 0 && data.timezone.size() <= 40
+      && data.dataSource is string && data.dataSource in ['demo', 'csv', 'whoop_api']
+      && data.dateRange is string && data.dateRange.size() <= 64
+      && data.totalDays is int && data.totalDays >= 0 && data.totalDays <= 5000
+      && data.dailyRecordsJson is string && data.dailyRecordsJson.size() <= 650000
+      && data.workoutsJson is string && data.workoutsJson.size() <= 200000
+      && data.journalJson is string && data.journalJson.size() <= 100000
+      && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPkSnapshot(data) {
+      return data.keys().hasAll([
+        'ownerId', 'displayName', 'emoji', 'periodLabel', 'isPublic',
+        'avgHrv', 'avgRhr', 'avgRecovery', 'avgSleepHours',
+        'avgDeepHours', 'avgRemHours', 'avgStrain', 'workoutsPerMonth',
+        'greenPct', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'displayName', 'emoji', 'periodLabel', 'isPublic',
+        'avgHrv', 'avgRhr', 'avgRecovery', 'avgSleepHours',
+        'avgDeepHours', 'avgRemHours', 'avgStrain', 'workoutsPerMonth',
+        'greenPct', 'createdAt'
+      ])
+      && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+      && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 60
+      && data.emoji is string && data.emoji.size() > 0 && data.emoji.size() <= 12
+      && data.periodLabel is string && data.periodLabel.size() > 0 && data.periodLabel.size() <= 64
+      && data.isPublic is bool
+      && data.avgHrv is number && data.avgHrv >= 0 && data.avgHrv <= 300
+      && data.avgRhr is number && data.avgRhr >= 25 && data.avgRhr <= 180
+      && data.avgRecovery is number && data.avgRecovery >= 0 && data.avgRecovery <= 100
+      && data.avgSleepHours is number && data.avgSleepHours >= 0 && data.avgSleepHours <= 24
+      && data.avgDeepHours is number && data.avgDeepHours >= 0 && data.avgDeepHours <= 16
+      && data.avgRemHours is number && data.avgRemHours >= 0 && data.avgRemHours <= 16
+      && data.avgStrain is number && data.avgStrain >= 0 && data.avgStrain <= 21
+      && data.workoutsPerMonth is number && data.workoutsPerMonth >= 0 && data.workoutsPerMonth <= 200
+      && data.greenPct is number && data.greenPct >= 0 && data.greenPct <= 100
+      && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40;
+    }
+
+    match /labProfiles/{profileId} {
+      allow get, delete: if isOwner(profileId);
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(profileId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidLabProfile(request.resource.data);
+      allow update: if isOwner(profileId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidLabProfile(request.resource.data);
+    }
+
+    match /pkSnapshots/{snapshotId} {
+      allow get, list: if resource.data.isPublic == true
+        || (isAuthenticated() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPkSnapshot(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidPkSnapshot(request.resource.data);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
