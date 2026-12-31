@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import Papa from 'papaparse';
-import type { DailyRecord, JournalEntry, WorkoutRecord } from '../types/whoop';
+import type { DailyRecord, JournalEntry, WhoopDataset, WorkoutRecord } from '../types/whoop';
 
 type CsvRow = Record<string, string | undefined>;
 
@@ -232,10 +232,15 @@ export async function parseWhoopFiles(files: FileList | File[]): Promise<ParsedW
   return { daily, workouts, journal, matchedFiles };
 }
 
-// Normalize live WHOOP Developer v1 API response
+// Normalize live WHOOP Developer v2/v1 API response
 export function normalizeWhoopApiResponse(payload: {
-  cycles?: Array<{ start?: string; score?: { strain?: number; kilojoule?: number } }>;
+  cycles?: Array<{
+    id?: number | string;
+    start?: string;
+    score?: { strain?: number; kilojoule?: number };
+  }>;
   recoveries?: Array<{
+    cycle_id?: number | string;
     created_at?: string;
     score?: {
       recovery_score?: number;
@@ -263,6 +268,7 @@ export function normalizeWhoopApiResponse(payload: {
     start?: string;
     end?: string;
     sport_id?: number;
+    sport_name?: string;
     score?: {
       strain?: number;
       average_heart_rate?: number;
@@ -272,6 +278,8 @@ export function normalizeWhoopApiResponse(payload: {
   }>;
 }): { daily: DailyRecord[]; workouts: WorkoutRecord[] } {
   const map = new Map<string, DailyRecord>();
+  const cycleIdToDate = new Map<string, string>();
+
   const get = (date: string): DailyRecord => {
     let r = map.get(date);
     if (!r) {
@@ -300,13 +308,18 @@ export function normalizeWhoopApiResponse(payload: {
   for (const c of payload.cycles || []) {
     const d = extractDate(c.start);
     if (!d) continue;
+    if (c.id !== undefined && c.id !== null) {
+      cycleIdToDate.set(String(c.id), d);
+    }
     const rec = get(d);
     if (c.score?.strain !== undefined) rec.strain = Math.round(c.score.strain * 10) / 10;
     if (c.score?.kilojoule !== undefined) rec.calories = Math.round(c.score.kilojoule * 0.239);
   }
 
   for (const r of payload.recoveries || []) {
-    const d = extractDate(r.created_at);
+    const d =
+      (r.cycle_id != null && cycleIdToDate.get(String(r.cycle_id))) ||
+      extractDate(r.created_at);
     if (!d || !r.score) continue;
     const rec = get(d);
     if (r.score.recovery_score !== undefined) rec.recovery = Math.round(r.score.recovery_score);
@@ -349,7 +362,7 @@ export function normalizeWhoopApiResponse(payload: {
           : 45;
       return {
         date: d,
-        sport: `运动 #${w.sport_id ?? 0}`,
+        sport: w.sport_name || (w.sport_id !== undefined ? `运动 #${w.sport_id}` : '训练'),
         strain: Math.round((w.score?.strain || 0) * 10) / 10,
         durationMin: durMin,
         calories: Math.round((w.score?.kilojoule || 0) * 0.239),
@@ -362,5 +375,70 @@ export function normalizeWhoopApiResponse(payload: {
   return {
     daily: Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date)),
     workouts: workouts.sort((a, b) => a.date.localeCompare(b.date)),
+  };
+}
+
+export function mergeWhoopDatasets(
+  existing: WhoopDataset,
+  incoming: { daily: DailyRecord[]; workouts: WorkoutRecord[] }
+): WhoopDataset {
+  const nowIso = new Date().toISOString();
+  if (existing.dataSource === 'demo') {
+    return {
+      ...existing,
+      dataSource: 'whoop_api',
+      updatedAt: nowIso,
+      daily: [...incoming.daily].sort((a, b) => a.date.localeCompare(b.date)),
+      workouts: [...incoming.workouts].sort((a, b) => a.date.localeCompare(b.date)),
+      journal: [],
+    };
+  }
+
+  const dailyMap = new Map<string, DailyRecord>();
+  for (const d of existing.daily) {
+    dailyMap.set(d.date, { ...d });
+  }
+  for (const inc of incoming.daily) {
+    const prev = dailyMap.get(inc.date);
+    if (!prev) {
+      dailyMap.set(inc.date, { ...inc });
+    } else {
+      dailyMap.set(inc.date, {
+        date: inc.date,
+        hrv: inc.hrv ?? prev.hrv,
+        rhr: inc.rhr ?? prev.rhr,
+        recovery: inc.recovery ?? prev.recovery,
+        strain: inc.strain ?? prev.strain,
+        sleepHours: inc.sleepHours ?? prev.sleepHours,
+        deepHours: inc.deepHours ?? prev.deepHours,
+        remHours: inc.remHours ?? prev.remHours,
+        lightHours: inc.lightHours ?? prev.lightHours,
+        sleepEfficiency: inc.sleepEfficiency ?? prev.sleepEfficiency,
+        sleepPerformance: inc.sleepPerformance ?? prev.sleepPerformance,
+        respiratoryRate: inc.respiratoryRate ?? prev.respiratoryRate,
+        skinTemp: inc.skinTemp ?? prev.skinTemp,
+        spo2: inc.spo2 ?? prev.spo2,
+        calories: inc.calories ?? prev.calories,
+      });
+    }
+  }
+
+  const workoutMap = new Map<string, WorkoutRecord>();
+  const workoutKey = (w: WorkoutRecord) =>
+    `${w.date}|${w.sport}|${w.durationMin}|${w.strain}`;
+  for (const w of existing.workouts) {
+    workoutMap.set(workoutKey(w), w);
+  }
+  for (const w of incoming.workouts) {
+    workoutMap.set(workoutKey(w), w);
+  }
+
+  return {
+    ...existing,
+    dataSource: 'whoop_api',
+    updatedAt: nowIso,
+    daily: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+    workouts: Array.from(workoutMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+    journal: existing.journal,
   };
 }

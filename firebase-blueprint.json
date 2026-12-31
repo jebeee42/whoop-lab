@@ -162,6 +162,61 @@
         "greenPct",
         "createdAt"
       ]
+    },
+    "WhoopConnection": {
+      "title": "WhoopConnection",
+      "description": "Private per-user WHOOP OAuth2 connection settings and rotating refresh token for automatic silent updates",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "clientId": {
+          "type": "string",
+          "description": "WHOOP Developer App Client ID",
+          "maxLength": 128
+        },
+        "clientSecret": {
+          "type": "string",
+          "description": "WHOOP Developer App Client Secret",
+          "maxLength": 256
+        },
+        "refreshToken": {
+          "type": "string",
+          "description": "WHOOP OAuth2 rotating refresh token",
+          "maxLength": 4096
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic silent sync runs on webpage open"
+        },
+        "syncIntervalHours": {
+          "type": "number",
+          "description": "Minimum hours between silent syncs within the same day (1-168)"
+        },
+        "lastSyncAt": {
+          "type": "string",
+          "description": "ISO 8601 timestamp of last successful sync",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 timestamp of last connection update",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "clientId",
+        "clientSecret",
+        "refreshToken",
+        "autoSyncEnabled",
+        "syncIntervalHours",
+        "lastSyncAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -172,6 +227,10 @@
     "/pkSnapshots/{snapshotId}": {
       "schema": "PkSnapshot",
       "description": "Saved WHOOP performance cards for PK Arena comparisons"
+    },
+    "/whoopConnections/{connectionId}": {
+      "schema": "WhoopConnection",
+      "description": "Private per-user WHOOP OAuth2 rotating refresh token and auto-sync configuration"
     }
   }
 }

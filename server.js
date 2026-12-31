@@ -100,8 +100,11 @@ app.get('/api/whoop/callback', async (req, res) => {
         );
       }
       const tokenData = await tokenRes.json();
+      const refreshSuffix = tokenData.refresh_token
+        ? `&whoop_refresh=${encodeURIComponent(tokenData.refresh_token)}`
+        : '';
       return res.redirect(
-        `/#whoop_token=${encodeURIComponent(tokenData.access_token || '')}`
+        `/#whoop_token=${encodeURIComponent(tokenData.access_token || '')}${refreshSuffix}`
       );
     } catch (err) {
       return res.redirect(
@@ -149,6 +152,7 @@ app.post('/api/whoop/exchange', async (req, res) => {
     const tokenData = JSON.parse(rawText);
     res.json({
       access_token: tokenData.access_token,
+      refresh_token: tokenData.refresh_token || null,
       expires_in: tokenData.expires_in,
       scope: tokenData.scope,
     });
@@ -159,13 +163,62 @@ app.post('/api/whoop/exchange', async (req, res) => {
   }
 });
 
+// Refresh WHOOP OAuth2 access token using rotating refresh token
+app.post('/api/whoop/refresh', async (req, res) => {
+  const { refreshToken, clientId, clientSecret } = req.body || {};
+  const cid = String(clientId || process.env.WHOOP_CLIENT_ID || '').trim();
+  const csec = String(clientSecret || process.env.WHOOP_CLIENT_SECRET || '').trim();
+
+  if (!refreshToken || !cid || !csec) {
+    return res.status(400).json({
+      error: '缺少 refreshToken、Client ID 或 Client Secret，无法自动刷新授权。',
+    });
+  }
+
+  try {
+    const tokenRes = await fetch('https://api.prod.whoop.com/oauth/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: String(refreshToken),
+        client_id: cid,
+        client_secret: csec,
+        scope: 'offline',
+      }),
+    });
+
+    const rawText = await tokenRes.text();
+    if (!tokenRes.ok) {
+      return res.status(tokenRes.status).json({
+        error: `WHOOP Token 刷新失败 (${tokenRes.status}): ${rawText.slice(0, 200)}`,
+        reauthRequired: tokenRes.status === 400 || tokenRes.status === 401,
+      });
+    }
+    const tokenData = JSON.parse(rawText);
+    res.json({
+      access_token: tokenData.access_token,
+      refresh_token: tokenData.refresh_token || null,
+      expires_in: tokenData.expires_in,
+      scope: tokenData.scope,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'WHOOP Token 刷新异常',
+    });
+  }
+});
+
 // Proxy WHOOP Developer v2 API requests (with v1 fallback) using user's OAuth bearer token
 app.post('/api/whoop/sync', async (req, res) => {
-  const { accessToken, limit = 25 } = req.body || {};
+  const { accessToken, limit = 25, start, maxPages } = req.body || {};
   if (!accessToken || typeof accessToken !== 'string') {
     return res.status(400).json({ error: '缺少 WHOOP accessToken' });
   }
 
+  const pagesLimit = Math.max(1, Math.min(Number(maxPages) || 15, 20));
+  const validStart =
+    typeof start === 'string' && !Number.isNaN(Date.parse(start)) ? start : null;
   const headers = { Authorization: `Bearer ${accessToken}` };
 
   const fetchCollection = async (endpoint) => {
@@ -174,10 +227,10 @@ app.post('/api/whoop/sync', async (req, res) => {
       const items = [];
       let nextToken = null;
       let pages = 0;
-      const maxPages = 15; // up to ~375 records per call
-      while (pages < maxPages) {
+      while (pages < pagesLimit) {
         const url = new URL(`${baseUrl}${endpoint}`);
         url.searchParams.set('limit', String(Math.min(Number(limit) || 25, 25)));
+        if (validStart) url.searchParams.set('start', validStart);
         if (nextToken) url.searchParams.set('nextToken', nextToken);
         const r = await fetch(url.toString(), { headers });
         if (!r.ok) {

@@ -1,7 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { X, Upload, RefreshCw, Settings, CheckCircle2, FileArchive, Copy, ExternalLink } from 'lucide-react';
-import type { WhoopDataset } from '../types/whoop';
-import { normalizeWhoopApiResponse, parseWhoopFiles } from '../lib/whoopParser';
+import type { User } from 'firebase/auth';
+import {
+  X,
+  Upload,
+  RefreshCw,
+  Settings,
+  CheckCircle2,
+  FileArchive,
+  Copy,
+  ExternalLink,
+  Unlink,
+} from 'lucide-react';
+import type { WhoopConnectionDoc, WhoopDataset } from '../types/whoop';
+import {
+  mergeWhoopDatasets,
+  normalizeWhoopApiResponse,
+  parseWhoopFiles,
+} from '../lib/whoopParser';
 import { generateDemoDataset } from '../lib/demoData';
 
 interface ImportModalProps {
@@ -10,9 +25,25 @@ interface ImportModalProps {
   dataset: WhoopDataset;
   onApplyDataset: (next: WhoopDataset, persistToCloud: boolean) => Promise<void>;
   isSignedIn: boolean;
+  whoopConn: WhoopConnectionDoc | null;
+  silentSyncState: 'idle' | 'syncing' | 'synced' | 'error';
+  onEnsureSignedIn: () => Promise<User | null>;
+  onManualRefreshNow: (forceFull?: boolean) => Promise<void>;
+  onUpdateWhoopConnSettings: (patch: {
+    autoSyncEnabled: boolean;
+    syncIntervalHours: number;
+  }) => Promise<void>;
+  onDisconnectWhoop: () => Promise<void>;
 }
 
 type ModalTab = 'csv' | 'api' | 'settings';
+
+function formatSyncTime(iso: string): string {
+  if (!iso) return '尚未同步';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
 
 export const ImportModal: React.FC<ImportModalProps> = ({
   open,
@@ -20,6 +51,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   dataset,
   onApplyDataset,
   isSignedIn,
+  whoopConn,
+  silentSyncState,
+  onEnsureSignedIn,
+  onManualRefreshNow,
+  onUpdateWhoopConnSettings,
+  onDisconnectWhoop,
 }) => {
   const [tab, setTab] = useState<ModalTab>('csv');
   const [dragOver, setDragOver] = useState(false);
@@ -40,6 +77,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [copiedUri, setCopiedUri] = useState(false);
   const [manualToken, setManualToken] = useState('');
   const [syncingApi, setSyncingApi] = useState(false);
+  const [updatingConn, setUpdatingConn] = useState(false);
 
   // Settings form
   const [labName, setLabName] = useState(dataset.labName);
@@ -106,6 +144,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       return;
     }
 
+    // Ensure Google sign-in first so the returning WHOOP refresh_token persists in Firestore immediately
+    if (!isSignedIn) {
+      const authed = await onEnsureSignedIn();
+      if (!authed) return;
+    }
+
     if (cid) sessionStorage.setItem('whoop_client_id', cid);
     if (csec) sessionStorage.setItem('whoop_client_secret', csec);
 
@@ -132,7 +176,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const res = await fetch('/api/whoop/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accessToken: manualToken.trim() }),
+        body: JSON.stringify({ accessToken: manualToken.trim(), maxPages: 15 }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -141,19 +185,16 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       }
       const normalized = normalizeWhoopApiResponse(data);
       if (normalized.daily.length === 0) {
-        setErrorMsg('API 返回为空，请检查 Token 权限（需包含 read:cycles, read:recovery, read:sleep）。');
+        setErrorMsg(
+          'API 返回为空，请检查 Token 权限（需包含 read:cycles, read:recovery, read:sleep）。'
+        );
         return;
       }
-      const next: WhoopDataset = {
-        ...dataset,
-        dataSource: 'whoop_api',
-        updatedAt: new Date().toISOString(),
-        daily: normalized.daily,
-        workouts: normalized.workouts,
-        journal: dataset.journal,
-      };
-      await onApplyDataset(next, saveToCloud);
-      setStatusMsg(`已通过 WHOOP API 同步 ${normalized.daily.length} 天最新数据与 ${normalized.workouts.length} 条训练！`);
+      const merged = mergeWhoopDatasets(dataset, normalized);
+      await onApplyDataset(merged, saveToCloud);
+      setStatusMsg(
+        `已通过 WHOOP API 增量合并 ${normalized.daily.length} 天数据与 ${normalized.workouts.length} 条训练！`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '同步失败');
     } finally {
@@ -175,6 +216,53 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setStatusMsg('实验室配置已更新！');
   };
 
+  const handleToggleAutoSync = async (autoSyncEnabled: boolean) => {
+    if (!whoopConn) return;
+    setUpdatingConn(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateWhoopConnSettings({
+        autoSyncEnabled,
+        syncIntervalHours: whoopConn.syncIntervalHours,
+      });
+      setStatusMsg(autoSyncEnabled ? '已开启打开网页自动静默更新' : '已暂停打开网页自动静默更新');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '更新设置失败');
+    } finally {
+      setUpdatingConn(false);
+    }
+  };
+
+  const handleChangeInterval = async (hours: number) => {
+    if (!whoopConn) return;
+    setUpdatingConn(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateWhoopConnSettings({
+        autoSyncEnabled: whoopConn.autoSyncEnabled,
+        syncIntervalHours: hours,
+      });
+      setStatusMsg(`已更新自动同步最小间隔为每 ${hours} 小时`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '更新间隔失败');
+    } finally {
+      setUpdatingConn(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setUpdatingConn(true);
+    setErrorMsg(null);
+    try {
+      await onDisconnectWhoop();
+      setStatusMsg('已断开 WHOOP 自动同步绑定');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '断开绑定失败');
+    } finally {
+      setUpdatingConn(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="lab-card relative w-full max-w-2xl overflow-hidden rounded-2xl border border-emerald-500/20">
@@ -194,7 +282,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         <div className="flex border-b border-white/10 px-6 text-xs">
           <button
             type="button"
-            onClick={() => { setTab('csv'); setErrorMsg(null); setStatusMsg(null); }}
+            onClick={() => {
+              setTab('csv');
+              setErrorMsg(null);
+              setStatusMsg(null);
+            }}
             className={`flex items-center gap-1.5 border-b-2 px-4 py-3 font-medium transition ${
               tab === 'csv'
                 ? 'border-emerald-400 text-emerald-300'
@@ -205,7 +297,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => { setTab('api'); setErrorMsg(null); setStatusMsg(null); }}
+            onClick={() => {
+              setTab('api');
+              setErrorMsg(null);
+              setStatusMsg(null);
+            }}
             className={`flex items-center gap-1.5 border-b-2 px-4 py-3 font-medium transition ${
               tab === 'api'
                 ? 'border-emerald-400 text-emerald-300'
@@ -216,7 +312,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => { setTab('settings'); setErrorMsg(null); setStatusMsg(null); }}
+            onClick={() => {
+              setTab('settings');
+              setErrorMsg(null);
+              setStatusMsg(null);
+            }}
             className={`flex items-center gap-1.5 border-b-2 px-4 py-3 font-medium transition ${
               tab === 'settings'
                 ? 'border-emerald-400 text-emerald-300'
@@ -232,7 +332,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           {tab === 'csv' && (
             <div className="space-y-5">
               <div
-                onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
                 onDragLeave={() => setDragOver(false)}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -289,16 +392,98 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
           {tab === 'api' && (
             <div className="space-y-5 text-xs">
+              {/* Active Silent Auto-Sync Status Card */}
+              {whoopConn && (
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <span className="font-semibold text-emerald-200">
+                        {whoopConn.autoSyncEnabled
+                          ? '已开启打开网页自动静默更新'
+                          : 'WHOOP 已连接（自动同步已暂停）'}
+                      </span>
+                    </div>
+                    <span className="font-mono-num text-[11px] text-emerald-300/80">
+                      上次同步：{formatSyncTime(whoopConn.lastSyncAt)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-emerald-500/20 pt-3">
+                    <label className="flex items-center gap-2 text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={whoopConn.autoSyncEnabled}
+                        disabled={updatingConn}
+                        onChange={(e) => void handleToggleAutoSync(e.target.checked)}
+                        className="accent-emerald-400"
+                      />
+                      打开网页时自动静默更新
+                    </label>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-slate-300">同日最小间隔</span>
+                      <select
+                        value={whoopConn.syncIntervalHours}
+                        disabled={updatingConn}
+                        onChange={(e) => void handleChangeInterval(Number(e.target.value))}
+                        className="rounded-lg border border-white/15 bg-black/50 px-2 py-1 text-xs text-slate-100 outline-none focus:border-emerald-400/50"
+                      >
+                        <option value={4}>4 小时</option>
+                        <option value={6}>6 小时</option>
+                        <option value={12}>12 小时</option>
+                        <option value={24}>24 小时</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={silentSyncState === 'syncing' || updatingConn}
+                      onClick={() => void onManualRefreshNow(false)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 py-1.5 font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          silentSyncState === 'syncing' ? 'animate-spin' : ''
+                        }`}
+                      />
+                      立即增量同步
+                    </button>
+                    <button
+                      type="button"
+                      disabled={silentSyncState === 'syncing' || updatingConn}
+                      onClick={() => void onManualRefreshNow(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-black/30 px-3.5 py-1.5 font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                    >
+                      全量重新拉取
+                    </button>
+                    <button
+                      type="button"
+                      disabled={silentSyncState === 'syncing' || updatingConn}
+                      onClick={() => void handleDisconnect()}
+                      className="ml-auto inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      <Unlink className="h-3.5 w-3.5" />
+                      断开 WHOOP 绑定
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-xl border border-white/10 bg-black/25 p-4 space-y-3.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-100">WHOOP Developer OAuth2 一键授权</span>
+                  <span className="font-semibold text-slate-100">
+                    {whoopConn ? '重新授权 WHOOP Developer OAuth2' : 'WHOOP Developer OAuth2 一键授权'}
+                  </span>
                   <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-medium text-emerald-300">
-                    支持 API v2
+                    支持 API v2 · 增量合并
                   </span>
                 </div>
 
                 <div className="rounded-lg bg-black/40 p-3 leading-relaxed text-slate-400">
-                  <div className="font-semibold text-slate-200 mb-1">2 分钟配置步骤：</div>
+                  <div className="mb-1 font-semibold text-slate-200">2 分钟配置步骤（只需授权一次）：</div>
                   1. 打开{' '}
                   <a
                     href="https://developer-dashboard.whoop.com/"
@@ -309,8 +494,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     WHOOP Developer Dashboard
                   </a>{' '}
                   并用你的 WHOOP 账号登录，点击 <span className="text-slate-200">Create App</span>。<br />
-                  2. 将下方的 <span className="text-slate-200">Redirect URI</span> 复制粘贴到 WHOOP 应用设置里并勾选全部只读 Scopes。<br />
-                  3. 把生成的 <span className="text-slate-200">Client ID</span> 和 <span className="text-slate-200">Client Secret</span> 填入下方，点击授权即可自动拉取数据。
+                  2. 将下方的 <span className="text-slate-200">Redirect URI</span> 复制粘贴到 WHOOP 应用设置里，勾选全部只读 Scopes（务必包含 <code className="text-emerald-300">offline</code>）。<br />
+                  3. 把生成的 <span className="text-slate-200">Client ID</span> 和 <span className="text-slate-200">Client Secret</span> 填入下方，点击授权即可自动保存并开启静默更新。<br />
+                  <span className="mt-1 inline-block text-emerald-300/90">
+                    注：API 同步会以「增量合并」方式写入，不会覆盖你之前用 ZIP/CSV 导入的历史月份与 Journal 打卡记录。
+                  </span>
                 </div>
 
                 {apiStatus?.redirectUri && (
@@ -358,13 +546,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={handleStartWhoopOAuth}
+                    onClick={() => void handleStartWhoopOAuth()}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 font-semibold text-slate-950 transition hover:bg-emerald-300"
                   >
                     <ExternalLink className="h-3.5 w-3.5" /> 连接 WHOOP 账号并同步
                   </button>
                   <span className="text-[11px] text-slate-500">
-                    凭证仅暂存在当前浏览器标签页用于换取授权，不写入公开存储
+                    授权后 refresh_token 会保存在你的私密云端账号中（仅本人可读），用于打开网页时自动静默更新
                   </span>
                 </div>
               </div>
@@ -373,7 +561,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               <div className="rounded-xl border border-white/10 bg-black/25 p-4">
                 <div className="font-semibold text-slate-100">开发者快捷同步（已有 Access Token）</div>
                 <p className="mt-1 text-slate-400">
-                  如果你已通过 Postman / 脚本获取了 WHOOP Bearer Access Token，可直接粘贴拉取最近数据：
+                  如果你已通过 Postman / 脚本获取了 WHOOP Bearer Access Token，可直接粘贴拉取并增量合并：
                 </p>
                 <div className="mt-3 flex gap-2">
                   <input
@@ -385,7 +573,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={handleManualTokenSync}
+                    onClick={() => void handleManualTokenSync()}
                     disabled={syncingApi || !manualToken.trim()}
                     className="rounded-xl bg-emerald-500/20 px-4 py-2 font-medium text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
                   >
@@ -445,7 +633,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleSaveSettings}
+                  onClick={() => void handleSaveSettings()}
                   className="rounded-xl bg-emerald-400 px-5 py-2 font-semibold text-slate-950 hover:bg-emerald-300"
                 >
                   保存设置

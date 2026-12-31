@@ -11,7 +11,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import type { PkSnapshotDoc, WhoopDataset } from '../types/whoop';
+import type { PkSnapshotDoc, WhoopConnectionDoc, WhoopDataset } from '../types/whoop';
 
 export async function loadUserLabProfile(uid: string): Promise<WhoopDataset | null> {
   const path = `labProfiles/${uid}`;
@@ -138,6 +138,59 @@ export async function deletePkSnapshot(id: string): Promise<void> {
   const path = `pkSnapshots/${id}`;
   try {
     await deleteDoc(doc(db, 'pkSnapshots', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function loadWhoopConnection(uid: string): Promise<WhoopConnectionDoc | null> {
+  const path = `whoopConnections/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'whoopConnections', uid));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      ownerId: String(d.ownerId || uid),
+      clientId: String(d.clientId || ''),
+      clientSecret: String(d.clientSecret || ''),
+      refreshToken: String(d.refreshToken || ''),
+      autoSyncEnabled: Boolean(d.autoSyncEnabled),
+      syncIntervalHours: Number(d.syncIntervalHours || 6),
+      lastSyncAt: String(d.lastSyncAt || ''),
+      updatedAt: String(d.updatedAt || ''),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function saveWhoopConnection(
+  uid: string,
+  conn: Omit<WhoopConnectionDoc, 'ownerId' | 'updatedAt'>
+): Promise<WhoopConnectionDoc> {
+  const path = `whoopConnections/${uid}`;
+  const docData: WhoopConnectionDoc = {
+    ownerId: uid,
+    clientId: String(conn.clientId || '').slice(0, 128),
+    clientSecret: String(conn.clientSecret || '').slice(0, 256),
+    refreshToken: String(conn.refreshToken || '').slice(0, 4096),
+    autoSyncEnabled: Boolean(conn.autoSyncEnabled),
+    syncIntervalHours: Math.max(1, Math.min(168, Math.round(conn.syncIntervalHours || 6))),
+    lastSyncAt: String(conn.lastSyncAt || '').slice(0, 40),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, 'whoopConnections', uid), docData);
+    return docData;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteWhoopConnection(uid: string): Promise<void> {
+  const path = `whoopConnections/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'whoopConnections', uid));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

@@ -90,4 +90,15 @@ export interface PkSnapshotDoc {
   createdAt: string;
 }
 
+export interface WhoopConnectionDoc {
+  ownerId: string;
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+  autoSyncEnabled: boolean;
+  syncIntervalHours: number;
+  lastSyncAt: string;
+  updatedAt: string;
+}
+
 export type LabTab = 'daily' | 'history' | 'deepdive' | 'pk';
